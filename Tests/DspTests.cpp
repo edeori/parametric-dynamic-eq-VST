@@ -370,6 +370,42 @@ namespace
               "DynamicDetector: reduction releases back towards 0 once the signal drops to silence");
     }
 
+    void testMbTiming()
+    {
+        for (const int rate : { 44100, 96000 })
+        {
+            DynamicDetector detector;
+            detector.prepare (rate);
+            DynamicDetector::Settings settings { -30, 2, 15, 150, 0, true, 50, 25, 40 };
+            detector.setParameters (settings);
+            feedConstant (detector, 1, juce::roundToInt (0.037734375 * rate));
+            check (closeEnough (detector.getCurrentReductionDb(),
+                                0.5f * (30.0f + juce::Decibels::gainToDecibels (1.0f - std::exp (-1.0f))), 0.01f),
+                   "MB attack at 50 percent follows the MultiSqueeze time curve");
+            feedConstant (detector, 1, rate);
+            feedConstant (detector, 0, rate / 4);
+            const auto start = detector.getCurrentReductionDb();
+            feedConstant (detector, 0, juce::roundToInt (rate * 0.12975));
+            check (closeEnough (start - detector.getCurrentReductionDb(), 4.34294f, 0.01f),
+                   "MB release at 25 percent follows the MultiSqueeze time curve");
+
+            detector.reset();
+            settings.attackPercent = settings.releasePercent = 0;
+            float minimum = 100.0f, maximum = 0.0f;
+            for (int n = 0; n < rate; ++n)
+            {
+                if (n % 257 == 0) detector.setParameters (settings);
+                detector.processSample ((float) std::sin (juce::MathConstants<double>::twoPi * 40 * n / rate));
+                if (n > rate / 2)
+                {
+                    minimum = juce::jmin (minimum, detector.getCurrentReductionDb());
+                    maximum = juce::jmax (maximum, detector.getCurrentReductionDb());
+                }
+            }
+            check (minimum > 14.99f && maximum - minimum < 0.01f, "40 Hz peak hold spans audio blocks");
+        }
+    }
+
     void testDetectorKneeIsContinuousAtBoundary()
     {
         // The closed-form curve itself (shared with CompressorBand's design) must not
@@ -395,6 +431,7 @@ int main()
     testShelfStableAndAccurateAcrossQRange();
     testCoefficientRecomputeMidStreamStaysFinite();
     testMidSideRoundTrip();
+    testMbTiming();
     testDetectorBelowThresholdNoReduction();
     testDetectorAboveThresholdMatchesSoftKnee();
     testDetectorReleasesAfterSignalDrops();

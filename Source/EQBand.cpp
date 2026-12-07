@@ -41,7 +41,14 @@ void EQBand::process (juce::dsp::AudioBlock<float>& block, const Params& p) noex
     freqSmoothed.setTargetValue (p.frequencyHz);
     qSmoothed.setTargetValue (p.q);
     gainSmoothed.setTargetValue (p.gainDb);
-    detector.setParameters ({ p.thresholdDb, p.ratio, p.attackMs, p.releaseMs, p.kneeDb });
+    if (p.dynamicEnabled)
+    {
+        // Lower half-power edge of the detector band derived from its centre and Q.
+        const auto halfBandwidth = 0.5f / juce::jmax (0.05f, p.q);
+        const auto lowHz = p.mbTiming ? p.frequencyHz / (std::sqrt (1.0f + halfBandwidth * halfBandwidth) + halfBandwidth) : 0.0f;
+        detector.setParameters ({ p.thresholdDb, p.ratio, p.attackMs, p.releaseMs, p.kneeDb,
+                                  p.mbTiming, p.attackPercent, p.releasePercent, lowHz });
+    }
 
     auto* left = block.getChannelPointer (0);
     auto* right = numChannels > 1 ? block.getChannelPointer (1) : nullptr;

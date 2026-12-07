@@ -59,6 +59,7 @@ public:
     int getNumBands() const noexcept;
     std::vector<int> getActiveBandSlots() const;
     bool isBandActive (int slot) const noexcept;
+    void setAuditionBand (int slot) noexcept { auditionBand.store (slot); }
     int getSelectedBand() const noexcept { return selectedBand.load(); }
     void setSelectedBand (int slot) noexcept { selectedBand.store (slot); }
     bool addBand (float preferredFrequencyHz = 0.0f);
@@ -77,6 +78,7 @@ public:
     bool canUndoMatchEQ() const;
 
 private:
+    std::atomic<int> auditionBand { -1 };
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     std::array<EQBand, ParaDynConstants::maxBands> bands;
@@ -97,6 +99,9 @@ private:
     std::array<std::atomic<float>*, ParaDynConstants::maxBands> dynamicEnabledParams {};
     std::array<std::atomic<float>*, ParaDynConstants::maxBands> thresholdParams {};
     std::array<std::atomic<float>*, ParaDynConstants::maxBands> ratioParams {};
+    std::array<std::atomic<float>*, ParaDynConstants::maxBands> mbTimingParams {};
+    std::array<std::atomic<float>*, ParaDynConstants::maxBands> attackPercentParams {};
+    std::array<std::atomic<float>*, ParaDynConstants::maxBands> releasePercentParams {};
     std::array<std::atomic<float>*, ParaDynConstants::maxBands> attackParams {};
     std::array<std::atomic<float>*, ParaDynConstants::maxBands> releaseParams {};
     std::array<std::atomic<float>*, ParaDynConstants::maxBands> kneeParams {};

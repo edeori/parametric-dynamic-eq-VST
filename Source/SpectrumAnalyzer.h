@@ -41,6 +41,13 @@ public:
     float getCorrectionResponseDb (float frequencyHz, bool includeDynamics) const;
 
 private:
+    int auditionSlot = -1;
+    void updateAudition();
+    void showAudition (int);
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent& event) override { mouseMove (event); }
+    void mouseExit (const juce::MouseEvent&) override;
+    int auditionTarget (juce::Point<float>) const;
     void timerCallback() override;
     juce::Rectangle<float> graphBounds() const;
     float frequencyToX (float) const;

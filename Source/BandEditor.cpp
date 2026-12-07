@@ -40,6 +40,8 @@ BandEditor::BandEditor (ParaDynAudioProcessor& owner) : processor (owner)
         addAndMakeVisible (l);
 
     addAndMakeVisible (dynamicToggle);
+    addAndMakeVisible (timingToggle);
+    timingToggle.setTooltip ("MultiSqueeze peak hold with percentage attack and release.");
 
     styleRotarySlider (thresholdSlider, thresholdLabel, "Threshold");
     styleRotarySlider (ratioSlider, ratioLabel, "Ratio");
@@ -72,6 +74,8 @@ void BandEditor::timerCallback()
     const auto slot = processor.getSelectedBand();
     if (slot != shownSlot)
         rebuildForSelectedBand (slot);
+    else if (slot >= 0 && showingMbTiming != timingToggle.getToggleState())
+        attachTimingControls();
     updateDynamicControlsEnabled();
     updateSlopeControlVisible();
 }
@@ -79,10 +83,25 @@ void BandEditor::timerCallback()
 void BandEditor::updateDynamicControlsEnabled()
 {
     const auto enabled = shownSlot >= 0 && dynamicToggle.getToggleState();
+    timingToggle.setEnabled (enabled);
     for (auto* s : { &thresholdSlider, &ratioSlider, &attackSlider, &releaseSlider, &kneeSlider, &rangeSlider })
         s->setEnabled (enabled);
     for (auto* l : { &thresholdLabel, &ratioLabel, &attackLabel, &releaseLabel, &kneeLabel, &rangeLabel })
         l->setEnabled (enabled);
+}
+
+void BandEditor::attachTimingControls()
+{
+    attackAttachment.reset();
+    releaseAttachment.reset();
+    showingMbTiming = timingToggle.getToggleState();
+    const auto suffix = showingMbTiming ? " %" : " ms";
+    attackSlider.setTextValueSuffix (suffix);
+    releaseSlider.setTextValueSuffix (suffix);
+    attackAttachment = std::make_unique<SliderAttachment> (processor.apvts,
+        showingMbTiming ? ParamIDs::attackPercent (shownSlot) : ParamIDs::attack (shownSlot), attackSlider);
+    releaseAttachment = std::make_unique<SliderAttachment> (processor.apvts,
+        showingMbTiming ? ParamIDs::releasePercent (shownSlot) : ParamIDs::release (shownSlot), releaseSlider);
 }
 
 void BandEditor::updateSlopeControlVisible()
@@ -105,6 +124,7 @@ void BandEditor::rebuildForSelectedBand (int slot)
     shownSlot = slot;
     filterTypeAttachment.reset(); channelModeAttachment.reset(); slopeAttachment.reset();
     frequencyAttachment.reset(); gainAttachment.reset(); qAttachment.reset();
+    timingAttachment.reset();
     dynamicAttachment.reset(); soloAttachment.reset(); muteAttachment.reset();
     thresholdAttachment.reset(); ratioAttachment.reset(); attackAttachment.reset();
     releaseAttachment.reset(); kneeAttachment.reset(); rangeAttachment.reset();
@@ -112,7 +132,7 @@ void BandEditor::rebuildForSelectedBand (int slot)
     const auto hasBand = slot >= 0;
     for (auto* c : { (juce::Component*) &titleLabel, (juce::Component*) &filterTypeBox, (juce::Component*) &channelModeBox,
                      (juce::Component*) &frequencySlider, (juce::Component*) &gainSlider, (juce::Component*) &qSlider,
-                     (juce::Component*) &dynamicToggle, (juce::Component*) &soloButton, (juce::Component*) &muteButton,
+                     (juce::Component*) &timingToggle, (juce::Component*) &dynamicToggle, (juce::Component*) &soloButton, (juce::Component*) &muteButton,
                      (juce::Component*) &removeButton })
         c->setVisible (hasBand);
     addButton.setVisible (! hasBand);
@@ -138,8 +158,8 @@ void BandEditor::rebuildForSelectedBand (int slot)
     muteAttachment = std::make_unique<ButtonAttachment> (apvts, ParamIDs::mute (slot), muteButton);
     thresholdAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::threshold (slot), thresholdSlider);
     ratioAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::ratio (slot), ratioSlider);
-    attackAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::attack (slot), attackSlider);
-    releaseAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::release (slot), releaseSlider);
+    timingAttachment = std::make_unique<ButtonAttachment> (apvts, ParamIDs::mbTiming (slot), timingToggle);
+    attachTimingControls();
     kneeAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::knee (slot), kneeSlider);
     rangeAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::range (slot), rangeSlider);
     resized();
@@ -210,8 +230,9 @@ void BandEditor::resized()
     layoutKnobRow (mainColumn, { { &frequencySlider, &frequencyLabel }, { &gainSlider, &gainLabel }, { &qSlider, &qLabel } });
 
     auto toggleRow = dynamicColumn.removeFromTop (24);
-    const auto toggleWidth = toggleRow.getWidth() / 3;
+    const auto toggleWidth = toggleRow.getWidth() / 4;
     dynamicToggle.setBounds (toggleRow.removeFromLeft (toggleWidth));
+    timingToggle.setBounds (toggleRow.removeFromLeft (toggleWidth));
     soloButton.setBounds (toggleRow.removeFromLeft (toggleWidth));
     muteButton.setBounds (toggleRow);
     dynamicColumn.removeFromTop (10);

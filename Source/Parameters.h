@@ -82,6 +82,9 @@ namespace ParamIDs
     inline juce::String dynamicEnabled (int i) { return "dynamicEnabled" + juce::String (i); }
     inline juce::String threshold (int i) { return "threshold" + juce::String (i); }
     inline juce::String ratio (int i) { return "ratio" + juce::String (i); }
+    inline juce::String mbTiming (int i) { return "mbTiming" + juce::String (i); }
+    inline juce::String attackPercent (int i) { return "attackPercent" + juce::String (i); }
+    inline juce::String releasePercent (int i) { return "releasePercent" + juce::String (i); }
     inline juce::String attack (int i) { return "attack" + juce::String (i); }
     inline juce::String release (int i) { return "release" + juce::String (i); }
     inline juce::String knee (int i) { return "knee" + juce::String (i); }

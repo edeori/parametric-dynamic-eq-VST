@@ -39,6 +39,9 @@ ParaDynAudioProcessor::ParaDynAudioProcessor()
         dynamicEnabledParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::dynamicEnabled (i));
         thresholdParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::threshold (i));
         ratioParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::ratio (i));
+        mbTimingParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::mbTiming (i));
+        attackPercentParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::attackPercent (i));
+        releasePercentParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::releasePercent (i));
         attackParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::attack (i));
         releaseParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::release (i));
         kneeParams[(size_t) i] = apvts.getRawParameterValue (ParamIDs::knee (i));
@@ -121,6 +124,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout ParaDynAudioProcessor::creat
         const auto suffix = " " + juce::String (i + 1);
         layout.add (floatParam (ParamIDs::range (i), "Range" + suffix,
                                 { 0.0f, 24.0f, 0.01f }, 0.0f, "dB"));
+    }
+    for (int i = 0; i < ParaDynConstants::maxBands; ++i)
+    {
+        const auto suffix = " " + juce::String (i + 1);
+        layout.add (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { ParamIDs::mbTiming (i), 2 }, "MB timing" + suffix, false));
+        for (bool attack : { true, false })
+            layout.add (std::make_unique<juce::AudioParameterFloat> (
+                juce::ParameterID { attack ? ParamIDs::attackPercent (i) : ParamIDs::releasePercent (i), 2 },
+                (attack ? "MB attack" : "MB release") + suffix, juce::NormalisableRange<float> { 0, 100, 0.1f },
+                35.0f, juce::AudioParameterFloatAttributes().withLabel ("%")));
     }
     return layout;
 }
@@ -277,6 +291,9 @@ EQBand::Params ParaDynAudioProcessor::getBandParams (int slot) const noexcept
     p.dynamicEnabled = dynamicEnabledParams[s]->load() >= 0.5f;
     p.thresholdDb = thresholdParams[s]->load();
     p.ratio = ratioParams[s]->load();
+    p.mbTiming = mbTimingParams[s]->load() >= 0.5f;
+    p.attackPercent = attackPercentParams[s]->load();
+    p.releasePercent = releasePercentParams[s]->load();
     p.attackMs = attackParams[s]->load();
     p.releaseMs = releaseParams[s]->load();
     p.kneeDb = kneeParams[s]->load();
@@ -327,6 +344,9 @@ void ParaDynAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     juce::dsp::AudioBlock<float> baseBlock (mainBuffer);
     auto processingBlock = oversampler.processSamplesUp (baseBlock);
 
+    const int preview = auditionBand.load();
+    const bool auditioning = juce::isPositiveAndBelow (preview, ParaDynConstants::maxBands)
+                          && activeParams[(size_t) preview]->load() >= 0.5f;
     bool anySolo = false;
     for (auto* solo : soloParams)
         anySolo = anySolo || solo->load() >= 0.5f;
@@ -337,7 +357,7 @@ void ParaDynAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
             continue;
         if (muteParams[(size_t) slot]->load() >= 0.5f)
             continue;
-        if (anySolo && soloParams[(size_t) slot]->load() < 0.5f)
+        if (auditioning ? slot != preview : anySolo && soloParams[(size_t) slot]->load() < 0.5f)
             continue;
 
         // Every band that reaches this point while anySolo is true survived the
@@ -345,7 +365,7 @@ void ParaDynAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         // audition/preview mode (see EQBand::Params::soloListen) instead of its
         // normal shaped output, so Solo is audibly obvious even at 0dB gain.
         auto params = getBandParams (slot);
-        params.soloListen = anySolo;
+        params.soloListen = auditioning || anySolo;
         bands[(size_t) slot].process (processingBlock, params);
     }
 
@@ -388,27 +408,17 @@ void ParaDynAudioProcessor::setStateInformation (const void* data, int size)
             matchEQ.restoreState (xml->getChildByName ("MatchEQ"));
             if (auto* child = xml->getChildByName ("MatchEQ")) xml->removeChildElement (child, true);
             auto state = juce::ValueTree::fromXml (*xml);
-            // Old states omit range params; append defaults so the loaded state is never
-            // stale (a missing range param would leave the current range value untouched).
             for (int i = 0; i < ParaDynConstants::maxBands; ++i)
-            {
-                const auto rangeID = ParamIDs::range (i);
-                bool found = false;
-                for (int c = 0; c < state.getNumChildren(); ++c)
+                for (const auto& id : { ParamIDs::range (i), ParamIDs::mbTiming (i),
+                                        ParamIDs::attackPercent (i), ParamIDs::releasePercent (i) })
                 {
-                    auto paramChild = state.getChild (c);
-                    if (paramChild.getType() == juce::Identifier ("PARAM")
-                        && paramChild.getProperty ("id").toString() == rangeID)
-                    { found = true; break; }
-                }
-                if (! found)
-                {
+                    if (state.getChildWithProperty ("id", id).isValid()) continue;
+                    const auto* parameter = apvts.getParameter (id);
                     juce::ValueTree param ("PARAM");
-                    param.setProperty ("id", rangeID, nullptr);
-                    param.setProperty ("value", 0.0f, nullptr);
+                    param.setProperty ("id", id, nullptr);
+                    param.setProperty ("value", parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
                     state.appendChild (param, nullptr);
                 }
-            }
             apvts.replaceState (state);
         }
     const auto slots = getActiveBandSlots();
@@ -439,7 +449,7 @@ juce::Result ParaDynAudioProcessor::applyMatchEQ()
                                ParamIDs::channelMode (slot), ParamIDs::dynamicEnabled (slot),
                                ParamIDs::threshold (slot), ParamIDs::ratio (slot), ParamIDs::attack (slot),
                                ParamIDs::release (slot), ParamIDs::knee (slot), ParamIDs::range (slot),
-                               ParamIDs::solo (slot), ParamIDs::mute (slot) })
+                               ParamIDs::solo (slot), ParamIDs::mute (slot), ParamIDs::mbTiming (slot) })
             matchUndo.emplace_back (id, apvts.getRawParameterValue (id)->load());
 
     for (int slot = 0; slot < ParaDynConstants::maxBands; ++slot)
@@ -461,6 +471,7 @@ juce::Result ParaDynAudioProcessor::applyMatchEQ()
         setMatchParameter (ParamIDs::dynamicEnabled (slot), band.dynamic ? 1.0f : 0.0f);
         setMatchParameter (ParamIDs::threshold (slot), band.thresholdDb);
         setMatchParameter (ParamIDs::ratio (slot), band.ratio);
+        setMatchParameter (ParamIDs::mbTiming (slot), 0.0f);
         setMatchParameter (ParamIDs::attack (slot), band.attackMs);
         setMatchParameter (ParamIDs::release (slot), band.releaseMs);
         setMatchParameter (ParamIDs::knee (slot), band.kneeDb);

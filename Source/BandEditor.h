@@ -29,6 +29,9 @@ private:
 
     ParaDynAudioProcessor& processor;
     int shownSlot = -2; // force initial rebuild
+    bool showingMbTiming = false;
+    void attachTimingControls();
+    juce::ToggleButton timingToggle { "MB Timing" };
     bool slopeControlShown = false;
 
     juce::Label titleLabel;
@@ -47,7 +50,7 @@ private:
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<ComboAttachment> filterTypeAttachment, channelModeAttachment, slopeAttachment;
     std::unique_ptr<SliderAttachment> frequencyAttachment, gainAttachment, qAttachment;
-    std::unique_ptr<ButtonAttachment> dynamicAttachment, soloAttachment, muteAttachment;
+    std::unique_ptr<ButtonAttachment> timingAttachment, dynamicAttachment, soloAttachment, muteAttachment;
     std::unique_ptr<SliderAttachment> thresholdAttachment, ratioAttachment, attackAttachment,
         releaseAttachment, kneeAttachment, rangeAttachment;
 

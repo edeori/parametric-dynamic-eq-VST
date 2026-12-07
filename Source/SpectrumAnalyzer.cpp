@@ -2,7 +2,6 @@
 #include "PluginProcessor.h"
 #include <algorithm>
 #include <cmath>
-#include <complex>
 
 namespace
 {
@@ -23,18 +22,34 @@ namespace
     const juce::Colour selectedNodeColour { 0xffffcc33 };
 }
 
+#if JUCE_MAC
+#include <CoreGraphics/CoreGraphics.h>
+#endif
+
+namespace
+{
+    bool auditionModifierDown()
+    {
+       #if JUCE_MAC
+        return (CGEventSourceFlagsState (kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskCommand) != 0;
+       #else
+        return juce::ComponentPeer::getCurrentModifiersRealtime().isCommandDown();
+       #endif
+    }
+}
+
 SpectrumAnalyzer::SpectrumAnalyzer (ParaDynAudioProcessor& owner) : processor (owner)
 {
     setMouseCursor (juce::MouseCursor::CrosshairCursor);
     startTimerHz (30);
 }
 
-SpectrumAnalyzer::~SpectrumAnalyzer() { stopTimer(); }
+SpectrumAnalyzer::~SpectrumAnalyzer() { stopTimer(); processor.setAuditionBand (-1); }
 
 juce::Rectangle<float> SpectrumAnalyzer::graphBounds() const
 {
     auto bounds = getLocalBounds().toFloat();
-    bounds.removeFromTop (10.0f);
+    bounds.removeFromTop (23.0f);
     bounds.removeFromBottom (22.0f);
     bounds.removeFromLeft (28.0f);
     bounds.removeFromRight (38.0f);
@@ -121,7 +136,7 @@ void SpectrumAnalyzer::mouseDown (const juce::MouseEvent& event)
     if (hitBand >= 0 && (event.mods.isCommandDown() || event.mods.isPopupMenu()))
     {
         momentarySoloSlot = hitBand;
-        processor.setSolo (hitBand, true);
+        showAudition (hitBand);
         draggedBand = hitBand;
         draggingGain = true;
         verticalOnlyDrag = event.mods.isPopupMenu();
@@ -165,7 +180,7 @@ void SpectrumAnalyzer::mouseUp (const juce::MouseEvent&)
 {
     if (momentarySoloSlot >= 0)
     {
-        processor.setSolo (momentarySoloSlot, false);
+        showAudition (-1);
         momentarySoloSlot = -1;
     }
     if (freqGestureStarted)
@@ -210,6 +225,7 @@ void SpectrumAnalyzer::mouseWheelMove (const juce::MouseEvent& event, const juce
 
 void SpectrumAnalyzer::mouseDoubleClick (const juce::MouseEvent& event)
 {
+    if (event.mods.isCommandDown()) return;
     if (const auto slot = bandNodeNear (event.position.x, event.position.y); slot >= 0)
     {
         processor.removeBand (slot);
@@ -221,8 +237,46 @@ void SpectrumAnalyzer::mouseDoubleClick (const juce::MouseEvent& event)
     repaint();
 }
 
+void SpectrumAnalyzer::showAudition (int slot)
+{
+    if (slot == auditionSlot) return;
+    auditionSlot = slot;
+    processor.setAuditionBand (slot);
+    repaint();
+}
+
+int SpectrumAnalyzer::auditionTarget (juce::Point<float> pos) const
+{
+    return bandNodeNear (pos.x, pos.y);
+}
+
+void SpectrumAnalyzer::mouseMove (const juce::MouseEvent& event)
+{
+    showAudition (event.mods.isCommandDown() ? auditionTarget (event.position) : -1);
+}
+
+void SpectrumAnalyzer::mouseExit (const juce::MouseEvent&)
+{
+    showAudition (-1);
+}
+
+void SpectrumAnalyzer::updateAudition()
+{
+    int slot = -1;
+    if (isShowing() && juce::Process::isForegroundProcess() && isMouseOver())
+    {
+        const auto pos = getMouseXYRelative().toFloat();
+        if (momentarySoloSlot >= 0 && (verticalOnlyDrag || auditionModifierDown()))
+            slot = momentarySoloSlot;
+        else if (draggedBand < 0 && auditionModifierDown())
+            slot = auditionTarget (pos);
+    }
+    showAudition (slot);
+}
+
 void SpectrumAnalyzer::timerCallback()
 {
+    updateAudition();
     bool changed = false;
     if (processor.getInputSpectrumFifo().pullLatestBlock (inputSamples))
     {
@@ -294,93 +348,47 @@ void SpectrumAnalyzer::updatePath (const std::array<float, SpectrumFifo::fftSize
     }
 }
 
-// Standard RBJ Audio EQ Cookbook analytic magnitude response, evaluated purely for the
-// on-screen curve -- the audio path itself always runs through SVFilter (see EQBand),
-// not this. The two topologies are close enough for the same freq/gain/Q that this is
-// a faithful visual guide without needing to numerically settle the real filter.
 float SpectrumAnalyzer::bandMagnitudeResponseDb (const EQBand::Params& p, float frequencyHz) const
 {
-    const auto sampleRate = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
-    // Bell bands: use the exact TPT SVF formula at the actual oversampled processing rate.
-    // All other filter types keep the existing RBJ visual approximation (per-task scope).
+    const auto hostRate = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
+    const auto factor = juce::jlimit (0, 3, juce::roundToInt (
+        processor.apvts.getRawParameterValue (ParamIDs::oversampling)->load()));
+    const auto rate = hostRate * (1 << factor);
     if (p.filterType == FilterType::Bell)
-    {
-        const auto factor = juce::jlimit (0, 3, juce::roundToInt (
-            processor.apvts.getRawParameterValue (ParamIDs::oversampling)->load()));
-        return (float) MatchEQ::responseDb ({ p.frequencyHz, p.gainDb, p.q },
-                                            (double) frequencyHz,
-                                            sampleRate * (double) (1 << factor));
-    }
-    const auto w0 = juce::MathConstants<double>::twoPi * (double) p.frequencyHz / sampleRate;
-    const auto q = juce::jmax (0.05, (double) p.q);
-    const auto alpha = std::sin (w0) / (2.0 * q);
-    const auto cosw0 = std::cos (w0);
-    const auto A = std::pow (10.0, (double) p.gainDb / 40.0);
-    const auto sqrtA = std::sqrt (A);
-    // Shelf filters use RBJ's S (shelf slope) parameterization, not the plain Q-alpha
-    // used for Bell/HP/LP -- feeding sin(w0)/(2Q) into the shelf b/a formulas directly
-    // (a plausible-looking shortcut) was measured elsewhere to produce up to +37dB of
-    // overshoot at high Q on a shelf, since Q doesn't map onto "shelf steepness" the
-    // way it does onto "peak bandwidth". S is derived from Q and clamped to (0, 1] --
-    // RBJ's alpha-via-S formula takes sqrt() of a negative value for S>1.
-    const auto shelfSlope = juce::jlimit (0.1, 1.0, q / 2.0);
-    const auto alphaShelf = std::sin (w0) / 2.0 * std::sqrt ((A + 1.0 / A) * (1.0 / shelfSlope - 1.0) + 2.0);
+        return (float) MatchEQ::responseDb ({ p.frequencyHz, p.gainDb, p.q }, frequencyHz, rate);
 
-    double b0, b1, b2, a0, a1, a2;
-    switch (p.filterType)
-    {
-        case FilterType::LowShelf:
-            b0 = A * ((A + 1) - (A - 1) * cosw0 + 2 * sqrtA * alphaShelf);
-            b1 = 2 * A * ((A - 1) - (A + 1) * cosw0);
-            b2 = A * ((A + 1) - (A - 1) * cosw0 - 2 * sqrtA * alphaShelf);
-            a0 = (A + 1) + (A - 1) * cosw0 + 2 * sqrtA * alphaShelf;
-            a1 = -2 * ((A - 1) + (A + 1) * cosw0);
-            a2 = (A + 1) + (A - 1) * cosw0 - 2 * sqrtA * alphaShelf;
-            break;
-        case FilterType::HighShelf:
-            b0 = A * ((A + 1) + (A - 1) * cosw0 + 2 * sqrtA * alphaShelf);
-            b1 = -2 * A * ((A - 1) + (A + 1) * cosw0);
-            b2 = A * ((A + 1) + (A - 1) * cosw0 - 2 * sqrtA * alphaShelf);
-            a0 = (A + 1) - (A - 1) * cosw0 + 2 * sqrtA * alphaShelf;
-            a1 = 2 * ((A - 1) - (A + 1) * cosw0);
-            a2 = (A + 1) - (A - 1) * cosw0 - 2 * sqrtA * alphaShelf;
-            break;
-        case FilterType::HighPass:
-            b0 = (1 + cosw0) / 2; b1 = -(1 + cosw0); b2 = (1 + cosw0) / 2;
-            a0 = 1 + alpha; a1 = -2 * cosw0; a2 = 1 - alpha;
-            break;
-        case FilterType::LowPass:
-            b0 = (1 - cosw0) / 2; b1 = 1 - cosw0; b2 = (1 - cosw0) / 2;
-            a0 = 1 + alpha; a1 = -2 * cosw0; a2 = 1 - alpha;
-            break;
-        case FilterType::Bell:
-        default:
-            b0 = 1 + alpha * A; b1 = -2 * cosw0; b2 = 1 - alpha * A;
-            a0 = 1 + alpha / A; a1 = -2 * cosw0; a2 = 1 - alpha / A;
-            break;
-    }
-    b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
+    // Evaluate the same bilinear transform and section cascade as SlopeFilter.
+    const auto centre = juce::jlimit (10.0, rate * 0.49, (double) p.frequencyHz);
+    const auto radiansPerHz = juce::MathConstants<double>::pi / rate;
+    auto r = std::tan (radiansPerHz * frequencyHz) / std::tan (radiansPerHz * centre);
+    const auto shelf = p.filterType == FilterType::LowShelf || p.filterType == FilterType::HighShelf;
+    const auto a = std::pow (10.0, p.gainDb / 40.0);
+    if (shelf)
+        r *= p.filterType == FilterType::LowShelf ? std::sqrt (a) : 1.0 / std::sqrt (a);
 
-    const auto w = juce::MathConstants<double>::twoPi * (double) frequencyHz / sampleRate;
-    const std::complex<double> z = std::polar (1.0, -w);
-    const auto num = b0 + b1 * z + b2 * z * z;
-    const auto den = 1.0 + a1 * z + a2 * z * z;
-    const auto magnitude = std::abs (num / den);
-    auto db = 20.0f * (float) std::log10 (juce::jmax (1.0e-6, magnitude));
-
-    // The formula above is inherently a single 2-pole (12dB/oct) section; scaling its
-    // dB deviation from 0 by order/2 approximates the selected slope (6/18/24 dB/oct)
-    // for the on-screen curve without needing a distinct per-order analytic formula --
-    // consistent with this function's existing "faithful visual guide, not an exact
-    // match to the audio path" contract (see SlopeFilter.h for the real cascade).
-    if (p.filterType == FilterType::HighPass || p.filterType == FilterType::LowPass)
+    const auto damping = r / juce::jlimit (0.05, 40.0, (double) p.q);
+    const auto denominator = std::hypot (1.0 - r * r, damping);
+    double magnitude;
+    if (shelf)
     {
-        const auto orderMultiplier = p.slope == FilterSlope::Slope6 ? 0.5f
-                                    : p.slope == FilterSlope::Slope18 ? 1.5f
-                                    : p.slope == FilterSlope::Slope24 ? 2.0f : 1.0f;
-        db *= orderMultiplier;
+        const auto real = p.filterType == FilterType::LowShelf ? a * a - r * r : 1.0 - a * a * r * r;
+        magnitude = std::hypot (real, a * damping) / denominator;
     }
-    return db;
+    else
+    {
+        const auto highPass = p.filterType == FilterType::HighPass;
+        const auto onePole = (highPass ? r : 1.0) / std::hypot (1.0, r);
+        const auto twoPole = (highPass ? r * r : 1.0) / denominator;
+        switch (p.slope)
+        {
+            case FilterSlope::Slope6:  magnitude = onePole; break;
+            case FilterSlope::Slope18: magnitude = onePole * twoPole; break;
+            case FilterSlope::Slope24: magnitude = twoPole * twoPole; break;
+            case FilterSlope::Slope12:
+            default:                   magnitude = twoPole; break;
+        }
+    }
+    return (float) juce::Decibels::gainToDecibels (magnitude, -120.0);
 }
 
 float SpectrumAnalyzer::summedStaticResponseDb (float frequencyHz) const
@@ -459,6 +467,17 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
         g.drawText (formatFrequency (frequency), juce::Rectangle<float> (x - 28.0f, bounds.getBottom() + 3.0f, 56.0f, 15.0f),
                     juce::Justification::centred);
     }
+    g.setFont (9.5f);
+    g.setColour (juce::Colour (0xffa5aeb7));
+   #if JUCE_MAC
+    const auto auditionHint = "Cmd + hover to solo";
+   #else
+    const auto auditionHint = "Ctrl + hover to solo";
+   #endif
+    g.drawText (auditionHint, bounds.withY (0).withHeight (18).reduced (6, 0), juce::Justification::centredRight);
+    g.drawText ("dBFS", 0, 0, (int) bounds.getX(), 13, juce::Justification::centred);
+    g.setColour (eqCorrectionColour);
+    g.drawText ("EQ dB", (int) bounds.getRight(), 0, 38, 13, juce::Justification::centred);
     for (int db = -60; db <= 12; db += 12)
     {
         const auto y = spectrumDbToY ((float) db);
@@ -577,12 +596,17 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
         const auto p = processor.getBandParams (slot);
         const auto x = frequencyToX (p.frequencyHz);
         const auto y = gainToY (p.gainDb);
-        const auto soloed = processor.isBandSoloed (slot);
+        const auto soloed = processor.isBandSoloed (slot) || auditionSlot == slot;
         const auto colour = slot == selected ? selectedNodeColour : nodeColour;
         g.setColour (colour.withAlpha (0.35f));
         g.drawVerticalLine (juce::roundToInt (x), bounds.getY(), bounds.getBottom());
         g.setColour (colour);
         g.drawEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre ({ x, y }), soloed ? 3.0f : 1.6f);
+        if (auditionSlot == slot)
+        {
+            g.setColour (selectedNodeColour);
+            g.drawEllipse (juce::Rectangle<float> (22.0f, 22.0f).withCentre ({ x, y }), 2.0f);
+        }
         if (slot == selected)
             g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ x, y }));
         // Per-band dynamic reduction indicator: small vertical bar from configured gain to

@@ -77,7 +77,7 @@ namespace
         }
     }
 
-    double measureGain (ParaDynAudioProcessor& processor, double hz, float amplitude)
+    double measureGain (ParaDynAudioProcessor& processor, double hz, float amplitude, double secondHz = 0.0)
     {
         juce::AudioBuffer<float> buffer (2, 512);
         juce::MidiBuffer midi;
@@ -86,7 +86,8 @@ namespace
         {
             for (int i = 0; i < 512; ++i)
             {
-                const auto x = amplitude * (float) std::sin (juce::MathConstants<double>::twoPi * hz * (block * 512 + i) / 48000.0);
+                const auto phase = juce::MathConstants<double>::twoPi * (block * 512 + i) / 48000.0;
+                const auto x = amplitude * (float) (std::sin (phase * hz) + std::sin (phase * secondHz));
                 buffer.setSample (0, i, x); buffer.setSample (1, i, x);
                 if (block >= 200) inPower += x * x;
             }
@@ -99,6 +100,28 @@ namespace
             }
         }
         return 10.0 * std::log10 (outPower / inPower);
+    }
+
+    void testAudition()
+    {
+        auto p = std::make_unique<ParaDynAudioProcessor>();
+        p->prepareToPlay (48000, 512);
+        p->addBand (100);
+        p->addBand (3000);
+        p->setSolo (0, true);
+        const auto before = measureGain (*p, 3000, 0.1f);
+        SpectrumAnalyzer graph (*p);
+        graph.setSize (480, 240);
+        juce::Component& target = graph;
+        const juce::Point<float> pos { 28.0f + 414.0f * std::log (3000.0f / 20.0f) / std::log (1000.0f), 120.5f };
+        const juce::MouseEvent hover (juce::Desktop::getInstance().getMainMouseSource(), pos,
+            juce::ModifierKeys::commandModifier, 0, 0, 0, 0, 0, &graph, &graph,
+            juce::Time::getCurrentTime(), pos, {}, 0, false);
+        target.mouseEnter (hover);
+        require (measureGain (*p, 3000, 0.1f) > before + 15.0, "hover isolates the pointed EQ band");
+        target.mouseExit (hover);
+        require (std::abs (measureGain (*p, 3000, 0.1f) - before) < 0.01
+                 && p->isBandSoloed (0) && ! p->isBandSoloed (1), "hover release restores latched EQ solo");
     }
 
     void testDisplayResponse()
@@ -119,6 +142,40 @@ namespace
             require (std::abs (analyzer.getCorrectionResponseDb (15000, false) - 6.0f) < 0.001,
                      "production curve equals configured bell gain at its centre");
         }
+        set (*p, ParamIDs::oversampling, 0);
+        set (*p, ParamIDs::frequency (0), 500);
+        set (*p, ParamIDs::q (0), 1.0f);
+        for (float cut : { -3.0f, -10.0f })
+        {
+            set (*p, ParamIDs::gain (0), cut);
+            const auto tone = measureGain (*p, 500, 0.1f);
+            const auto mixed = measureGain (*p, 500, 0.1f, 4000);
+            std::cout << "500 Hz bell " << cut << " dB: centre " << tone
+                      << " dB, equal-amplitude 500 Hz + 4 kHz RMS " << mixed << " dB\n";
+            require (std::abs (tone - cut) < 0.02
+                     && std::abs (tone - analyzer.getCorrectionResponseDb (500, false)) < 0.02,
+                     "500 Hz bell gain and graph agree with measured audio");
+        }
+        set (*p, ParamIDs::frequency (0), 15000);
+        for (auto type : { FilterType::LowShelf, FilterType::HighShelf, FilterType::LowPass, FilterType::HighPass })
+        {
+            set (*p, ParamIDs::filterType (0), (float) type);
+            set (*p, ParamIDs::q (0), 2.5f);
+            for (int factor : { 0, 3 })
+            {
+                set (*p, ParamIDs::oversampling, (float) factor);
+                for (int slope = 0; slope < 4; ++slope)
+                {
+                    set (*p, ParamIDs::filterSlope (0), (float) slope);
+                    set (*p, ParamIDs::gain (0), slope % 2 == 0 ? 9.0f : -9.0f);
+                    const auto actual = measureGain (*p, 12000, 0.02f);
+                    require (std::abs (actual - analyzer.getCorrectionResponseDb (12000, false)) < 0.15,
+                             "shelf and pass-filter display matches measured processor output");
+                }
+            }
+        }
+        set (*p, ParamIDs::filterType (0), (float) FilterType::Bell);
+        set (*p, ParamIDs::q (0), 1.1f);
         set (*p, ParamIDs::gain (0), -4);
         require (std::abs (analyzer.getCorrectionResponseDb (15000, false) + 4.0f) < 0.001,
                  "manual gain edit immediately updates production correction curve");
@@ -157,7 +214,8 @@ namespace
         const std::vector<std::pair<juce::String, float>> oldSettings {
             { ParamIDs::dynamicEnabled (0), 1 }, { ParamIDs::threshold (0), -32 },
             { ParamIDs::ratio (0), 5 }, { ParamIDs::attack (0), 7 },
-            { ParamIDs::release (0), 310 }, { ParamIDs::knee (0), 9 }, { ParamIDs::range (0), 4 }
+            { ParamIDs::mbTiming (0), 1 }, { ParamIDs::attackPercent (0), 62 },
+            { ParamIDs::releasePercent (0), 71 }, { ParamIDs::release (0), 310 }, { ParamIDs::knee (0), 9 }, { ParamIDs::range (0), 4 }
         };
         for (const auto& item : oldSettings) set (*p, item.first, item.second);
         capture (p->getMatchEQ(), MatchEQ::Capture::reference, Signal::reference);
@@ -217,9 +275,14 @@ namespace
         auto legacy = p->apvts.copyState();
         for (int i = legacy.getNumChildren(); --i >= 0;)
             if (legacy.getChild (i).getProperty ("id").toString().startsWith ("range")) legacy.removeChild (i, nullptr);
+        for (const auto& id : { ParamIDs::mbTiming (0), ParamIDs::attackPercent (0), ParamIDs::releasePercent (0) })
+            legacy.removeChild (legacy.getChildWithProperty ("id", id), nullptr);
         const auto xml = legacy.createXml();
         juce::AudioProcessor::copyXmlToBinary (*xml, state);
         p->setStateInformation (state.getData(), (int) state.getSize());
+        const auto oldBand = p->getBandParams (0);
+        require (! oldBand.mbTiming && oldBand.attackPercent == 35 && oldBand.releasePercent == 35,
+                 "loading older states discards stale MB timing settings");
         require (p->getBandParams (0).rangeDb == 0,
                  "legacy state without Range resets stale cap to unlimited");
     }
@@ -328,6 +391,7 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     try
     {
+        testAudition();
         testDisplayResponse();
         testAutomaticDynamicProcessor (argc > 1 ? juce::String (argv[1]) : juce::String());
         testProcessor (argc > 1 ? juce::String (argv[1]) : juce::String());

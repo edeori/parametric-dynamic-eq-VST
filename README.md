@@ -1,5 +1,9 @@
 # parametric-dynamic-eq-VST
 
+## Belehallgatás
+
+Tartsd lenyomva a ⌘ billentyűt (Windowson a Ctrl-t), és vidd az egeret egy EQ-pontra. A pont elhagyásakor vagy a billentyű felengedésekor a korábbi Solo-beállítás lép ismét életbe.
+
 ## Match EQ
 
 A spektrum feletti Match EQ panellel egy referenciasáv átlagos hangszínéhez

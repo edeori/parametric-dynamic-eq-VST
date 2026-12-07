@@ -46,6 +46,10 @@ public:
         // Maximum dynamic gain reduction in dB. 0 = unlimited (legacy: full detector output
         // applied verbatim). > 0 caps how much the dynamic cut can deepen beyond the static gain.
         float rangeDb = 0.0f;
+        bool mbTiming = false;
+        float attackPercent = 35.0f;
+        float releasePercent = 35.0f;
+
     };
 
     void prepare (double sampleRate) noexcept;
