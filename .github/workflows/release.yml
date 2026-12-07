@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   release:
-    uses: edeori/vst-release-pipeline/.github/workflows/vst-release.yml@87842d30522e76111d68b91e50a55759336ba201
+    uses: edeori/vst-release-pipeline/.github/workflows/vst-release.yml@d4ed918a74af9140e58a1ef0d7d1c7b2defaec6d
     with:
       product-id: paradyn-eq
       publish: false
