@@ -95,3 +95,14 @@ Windows SHA-256 matches the Defender report above.
 The live Shop product version was changed from 0.1.2 to 0.1.4 and verified in
 the public Shop HTML. Other product fields were preserved. Server backup:
 `/srv/mothproduction-web/.deploy-backups/paradyn-eq-0.1.4-20261020T213022Z/shop.md`.
+
+## Mothserver release 0.1.6
+
+[Build 47931590322](https://github.com/edeori/parametric-dynamic-eq-VST/actions/runs/47931590322) compiled `5d4322f87660138b1f6ae14ac7fe8d9ba8a524c2` for macOS and Windows. [Installer verification 47934314596](https://github.com/edeori/parametric-dynamic-eq-VST/actions/runs/47934314596) checked that build before deployment to the studio archive. The Mac PKG passed Developer ID signature and staple validation. The Windows installer matched its clean Defender report.
+
+Both installers were copied to `mothserver:/mnt/StudioBackup/VST Installers/Moth Production/` and verified there by SHA-256.
+
+| Platform | File | SHA-256 |
+| --- | --- | --- |
+| macOS | `ParaDyn EQ-0.1.6.pkg` | `ba15ca3d50e52f011db5b028a8ae635999afc501154f201c39e9e1887a9c8eb1` |
+| Windows x64 | `ParaDyn EQ-0.1.6-Setup.exe` | `7bf937ca6ac70d3a366561fd181d415ea370c6a3cbacfdd779474f9b30e9e01b` |
